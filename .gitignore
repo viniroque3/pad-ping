@@ -1,4 +1,9 @@
 .DS_Store
-PadPing.app/
+*.app/
 *.iconset/
-icon_1024.png
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+venv/

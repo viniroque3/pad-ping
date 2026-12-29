@@ -11,8 +11,8 @@ import Combine
 
 enum ConnectionType: String {
     case bluetooth = "Bluetooth"
-    case wirelessDongle = "Sem fio (adaptador)"
-    case wired = "Via cabo"
+    case wirelessDongle = "Wireless adapter"
+    case wired = "Wired"
 
     var icon: String {
         switch self {
@@ -24,16 +24,15 @@ enum ConnectionType: String {
 }
 
 enum SignalQuality: String {
-    case excellent = "Excelente"
-    case good = "Bom"
-    case fair = "Regular"
-    case weak = "Fraco"
+    case excellent = "Excellent"
+    case good = "Good"
+    case fair = "Fair"
+    case weak = "Weak"
     case unknown = "—"
 
     var color: Color {
         switch self {
-        case .excellent: return .green
-        case .good: return .green
+        case .excellent, .good: return .green
         case .fair: return .yellow
         case .weak: return .red
         case .unknown: return .secondary
@@ -75,10 +74,10 @@ enum HealthLevel {
 
     var label: String {
         switch self {
-        case .good: return "Estável"
-        case .warning: return "Oscilando"
-        case .bad: return "Atraso alto"
-        case .idle: return "Em espera"
+        case .good: return "Stable"
+        case .warning: return "Fluctuating"
+        case .bad: return "High delay"
+        case .idle: return "Idle"
         }
     }
 }
@@ -164,6 +163,19 @@ final class ControllerMonitor: ObservableObject {
         startPollingTimer()
     }
 
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        } catch {
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        }
+    }
+
     private func setupGameControllerObservers() {
         NotificationCenter.default.addObserver(
             forName: .GCControllerDidConnect,
@@ -200,15 +212,11 @@ final class ControllerMonitor: ObservableObject {
         if dongleHints.contains(where: { combined.contains($0) }) {
             return .wirelessDongle
         }
-        if t.contains("usb") {
-            return .wired
-        }
         return .wired
     }
 
     private func handleGCControllerConnected(_ ctrl: GCController) {
-        let name = (ctrl.vendorName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Controle"
-        // If already tracked via HID with matching name, just refresh battery/status
+        let name = (ctrl.vendorName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Controller"
         if controllers.contains(where: { $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name) }) {
             updateBluetoothAndBattery()
             return
@@ -250,19 +258,6 @@ final class ControllerMonitor: ObservableObject {
         controllers.removeAll { $0.id == id }
         if selectedControllerID == id {
             selectedControllerID = controllers.first?.id
-        }
-    }
-
-    func toggleLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
-        } catch {
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
     }
 
@@ -310,7 +305,7 @@ final class ControllerMonitor: ObservableObject {
         let product = (IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let manufacturer = (IOHIDDeviceGetProperty(device, kIOHIDManufacturerKey as CFString) as? String) ?? ""
         let transport = (IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String) ?? ""
-        let name = (product?.isEmpty == false) ? product! : "Controle"
+        let name = (product?.isEmpty == false) ? product! : "Controller"
         let connType = detectConnectionType(transport: transport, product: name, manufacturer: manufacturer)
         let serial = (IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String) ?? ""
         let location = (IOHIDDeviceGetProperty(device, kIOHIDLocationIDKey as CFString) as? Int) ?? Int(bitPattern: Unmanaged.passUnretained(device).toOpaque())
@@ -409,7 +404,6 @@ final class ControllerMonitor: ObservableObject {
                 if hist.count > 30 { hist.removeFirst(hist.count - 30) }
                 controllers[idx].history = hist
 
-                // Keep only the latest slice so metrics react quickly
                 if deltas.count > 30 {
                     recentDeltas[id] = Array(deltas.suffix(30))
                 }
@@ -434,7 +428,6 @@ final class ControllerMonitor: ObservableObject {
         for idx in controllers.indices {
             let name = controllers[idx].name.lowercased()
 
-            // Bluetooth signal quality (only relevant for Bluetooth controllers)
             if controllers[idx].connectionType == .bluetooth {
                 if let bt = btDevices.first(where: { dev in
                     let btName = (dev.name ?? "").lowercased()
@@ -452,7 +445,6 @@ final class ControllerMonitor: ObservableObject {
                 controllers[idx].signalQuality = .unknown
             }
 
-            // Battery via GameController
             if let gc = gcControllers.first(where: { ctrl in
                 let vendor = (ctrl.vendorName ?? "").lowercased()
                 return !vendor.isEmpty && (vendor.contains(name) || name.contains(vendor))
@@ -500,7 +492,7 @@ struct StabilityGraphView: View {
                 }
                 .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
 
-                Text("Últimos 30s")
+                Text("Last 30s")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
                     .padding(4)
@@ -519,7 +511,7 @@ struct PopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Image(systemName: "gamecontroller.fill")
+                Image(systemName: "gamecontroller")
                     .foregroundStyle(monitor.primaryController?.health.color ?? .secondary)
                 Text("PadPing")
                     .font(.headline)
@@ -542,9 +534,9 @@ struct PopoverView: View {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.title2)
                         .foregroundStyle(.secondary)
-                    Text("Nenhum controle conectado")
+                    Text("No controller connected")
                         .font(.subheadline.weight(.medium))
-                    Text("Conecte seu controle por Bluetooth, adaptador sem fio ou cabo para acompanhar a resposta em tempo real.")
+                    Text("Connect a controller via Bluetooth, wireless adapter, or cable to monitor response time.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -560,12 +552,12 @@ struct PopoverView: View {
                                     .font(.system(size: 28, weight: .bold, design: .rounded))
                                     .foregroundStyle(primary.health.color)
                                 if let hz = primary.packetsPerSecond {
-                                    Text("\(hz) leituras/s")
+                                    Text("\(hz) Hz")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             } else {
-                                Text("Em espera")
+                                Text("Idle")
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.secondary)
                             }
@@ -573,7 +565,7 @@ struct PopoverView: View {
                         }
 
                         if primary.isIdle {
-                            Text("Mova um analógico ou aperte um botão para medir.")
+                            Text("Move a stick or press a button to measure.")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
@@ -583,7 +575,7 @@ struct PopoverView: View {
                         HStack(spacing: 14) {
                             if primary.connectionType == .bluetooth {
                                 Label(
-                                    "Sinal: \(primary.signalQuality.rawValue)",
+                                    "Signal: \(primary.signalQuality.rawValue)",
                                     systemImage: primary.connectionType.icon
                                 )
                                 .font(.caption)
@@ -601,7 +593,7 @@ struct PopoverView: View {
 
                             if let bat = primary.batteryPercent {
                                 Label(
-                                    primary.isCharging ? "\(bat)% (carregando)" : "\(bat)%",
+                                    primary.isCharging ? "\(bat)% (charging)" : "\(bat)%",
                                     systemImage: batteryIcon(for: bat, charging: primary.isCharging)
                                 )
                                 .font(.caption)
@@ -613,7 +605,7 @@ struct PopoverView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "battery.25percent")
                                     .foregroundStyle(.red)
-                                Text("Bateria fraca no controle — conecte o carregador.")
+                                Text("Low battery — plug in your controller.")
                                     .font(.caption2)
                                     .foregroundStyle(.red)
                             }
@@ -627,7 +619,7 @@ struct PopoverView: View {
 
                 if monitor.controllers.count > 1 {
                     Divider()
-                    Text("Controles conectados")
+                    Text("Connected controllers")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(monitor.controllers) { ctrl in
@@ -670,7 +662,7 @@ struct PopoverView: View {
             Divider()
 
             HStack {
-                Toggle("Iniciar com o Mac", isOn: Binding(
+                Toggle("Launch at login", isOn: Binding(
                     get: { monitor.launchAtLogin },
                     set: { monitor.toggleLaunchAtLogin($0) }
                 ))
@@ -679,7 +671,7 @@ struct PopoverView: View {
 
                 Spacer()
 
-                Button("Sair") {
+                Button("Quit") {
                     onQuit()
                 }
                 .buttonStyle(.plain)
@@ -739,7 +731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
 
         guard let primary = monitor.primaryController else {
-            let img = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: "Controle")
+            let img = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: "Controller")
             img?.isTemplate = true
             button.image = img
             button.attributedTitle = NSAttributedString(string: "")
@@ -748,7 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
             .applying(.init(paletteColors: [primary.health.nsColor]))
-        let img = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: "Controle")?
+        let img = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: "Controller")?
             .withSymbolConfiguration(symbolConfig)
         img?.isTemplate = false
         button.image = img

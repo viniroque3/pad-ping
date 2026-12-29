@@ -2,6 +2,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$DIR/.." && pwd)"
 APP_NAME="PadPing"
 APP_BUNDLE="$DIR/$APP_NAME.app"
 CONTENTS="$APP_BUNDLE/Contents"
@@ -11,11 +12,11 @@ RESOURCES="$CONTENTS/Resources"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS" "$RESOURCES"
 
-if [[ -f "$DIR/Assets/AppIcon.icns" ]]; then
-  cp "$DIR/Assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
+if [[ -f "$ROOT/assets/AppIcon.icns" ]]; then
+  cp "$ROOT/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 fi
 
-echo "Compilando $APP_NAME..."
+echo "Building $APP_NAME for macOS..."
 swiftc -O -parse-as-library \
   -framework SwiftUI -framework AppKit -framework IOKit -framework IOBluetooth \
   -framework GameController -framework ServiceManagement -framework Combine \
@@ -47,7 +48,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>LSUIElement</key>
   <true/>
   <key>NSBluetoothAlwaysUsageDescription</key>
-  <string>Usado para acompanhar a qualidade do sinal do seu controle conectado por Bluetooth.</string>
+  <string>Used to check Bluetooth signal quality for connected controllers.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -59,7 +60,9 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 if [[ "${1:-}" == "--install" ]]; then
   rm -rf "/Applications/$APP_NAME.app"
   cp -R "$APP_BUNDLE" "/Applications/$APP_NAME.app"
-  echo "Instalado em /Applications/$APP_NAME.app"
+  touch "/Applications/$APP_NAME.app"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$APP_NAME.app" 2>/dev/null || true
+  echo "Installed to /Applications/$APP_NAME.app"
 else
-  echo "Gerado em $APP_BUNDLE"
+  echo "Built $APP_BUNDLE"
 fi

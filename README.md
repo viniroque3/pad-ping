@@ -1,24 +1,71 @@
-# PadPing
+<p align="center">
+  <img src="assets/icon.png" width="96" alt="PadPing icon" />
+</p>
 
-App leve de barra de menu para macOS que acompanha em tempo real a resposta (ms) de controles conectados por Bluetooth, dongle sem fio ou cabo.
+<h1 align="center">PadPing</h1>
 
-## O que mostra
-- Tempo médio de resposta (ms) e leituras por segundo direto na barra de menu, com cor de status (verde, amarelo, vermelho)
-- Tipo de conexão (Bluetooth, adaptador sem fio ou cabo) e qualidade do sinal Bluetooth
-- Porcentagem da bateria com aviso de carga baixa
-- Gráfico de estabilidade dos últimos 30 segundos
-- Suporte a mais de um controle conectado
-- Opção de iniciar junto com o macOS
+<p align="center">
+  Lightweight menu bar / system tray monitor for controller response time (ms) across Bluetooth, wireless dongles, and wired USB.
+</p>
 
-## Requisitos
-- macOS 13 ou superior
-- Xcode Command Line Tools (`swiftc`)
+## Features
 
-## Como compilar e instalar
+- Live response time (`ms`) and polling rate (`Hz`) in the menu bar / system tray
+- Status color indicator (green when stable, yellow when fluctuating, red on high delay)
+- Detects Bluetooth, 2.4 GHz wireless adapters/dongles, and wired USB controllers
+- Bluetooth signal quality and battery percentage with low-battery warning
+- 30-second stability graph and multi-controller switcher (macOS)
+- Launch at login support (macOS)
+
+## Installation
+
+### macOS (13+)
+
+Requires Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-chmod +x build.sh
-./build.sh --install
+git clone https://github.com/viniroque3/pad-ping.git
+cd pad-ping
+chmod +x macos/build.sh
+./macos/build.sh --install
 ```
 
-Depois é só abrir o **PadPing** pelo Spotlight ou na pasta Aplicativos.
+Open **PadPing** from Applications or Spotlight.
+
+### Windows (10/11)
+
+Requires Python 3.10+.
+
+Run directly:
+
+```powershell
+git clone https://github.com/viniroque3/pad-ping.git
+cd pad-ping\windows
+pip install -r requirements.txt
+python padping_win.py
+```
+
+Or build a standalone `.exe`:
+
+```powershell
+.\build.bat
+```
+
+The executable will be generated at `windows\dist\PadPing.exe`.
+
+### Linux
+
+Requires Python 3.10+ and access to `/dev/input` (`sudo usermod -aG input $USER`, then log out and back in).
+
+```bash
+git clone https://github.com/viniroque3/pad-ping.git
+cd pad-ping
+chmod +x linux/install.sh
+./linux/install.sh
+```
+
+Launch **PadPing** from your app launcher or run `padping`.
+
+## License
+
+MIT

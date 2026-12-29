@@ -8,6 +8,10 @@
   Lightweight menu bar / system tray monitor for controller response time (ms) across Bluetooth, wireless dongles, and wired USB.
 </p>
 
+<p align="center">
+  <img src="assets/preview.png" width="760" alt="PadPing preview with 4 controllers in light and dark mode" />
+</p>
+
 ## Features
 
 - Live response time (`ms`) and polling rate (`Hz`) in the menu bar / system tray

@@ -28,22 +28,31 @@ enum SignalQuality: String {
     case good = "Good"
     case fair = "Fair"
     case weak = "Weak"
+    case connected = "Connected"
     case unknown = "—"
 
     var color: Color {
         switch self {
-        case .excellent, .good: return .green
-        case .fair: return .yellow
-        case .weak: return .red
-        case .unknown: return .secondary
+        case .excellent, .good: return Color(red: 0.10, green: 0.78, blue: 0.36)
+        case .fair: return Color(red: 0.95, green: 0.58, blue: 0.04)
+        case .weak: return Color(red: 0.95, green: 0.22, blue: 0.22)
+        case .connected: return .primary.opacity(0.78)
+        case .unknown: return .primary.opacity(0.6)
         }
     }
 
     static func from(rssi: Int) -> SignalQuality {
-        if rssi == 127 || rssi == 0 { return .unknown }
+        if rssi >= 0 || rssi <= -120 { return .unknown }
         if rssi >= -55 { return .excellent }
         if rssi >= -68 { return .good }
         if rssi >= -78 { return .fair }
+        return .weak
+    }
+
+    static func fromLinkMetrics(avgMs: Double, jitterMs: Double, peakMs: Double) -> SignalQuality {
+        if avgMs <= 12 && jitterMs <= 3.5 && peakMs <= 28 { return .excellent }
+        if avgMs <= 18 && jitterMs <= 7.0 { return .good }
+        if avgMs <= 28 && jitterMs <= 14.0 { return .fair }
         return .weak
     }
 }
@@ -56,19 +65,19 @@ enum HealthLevel {
 
     var nsColor: NSColor {
         switch self {
-        case .good: return .systemGreen
-        case .warning: return .systemYellow
-        case .bad: return .systemRed
-        case .idle: return .secondaryLabelColor
+        case .good: return NSColor(calibratedRed: 0.10, green: 0.78, blue: 0.36, alpha: 1.0)
+        case .warning: return NSColor(calibratedRed: 0.95, green: 0.58, blue: 0.04, alpha: 1.0)
+        case .bad: return NSColor(calibratedRed: 0.95, green: 0.22, blue: 0.22, alpha: 1.0)
+        case .idle: return .labelColor.withAlphaComponent(0.65)
         }
     }
 
     var color: Color {
         switch self {
-        case .good: return .green
-        case .warning: return .yellow
-        case .bad: return .red
-        case .idle: return .secondary
+        case .good: return Color(red: 0.10, green: 0.78, blue: 0.36)
+        case .warning: return Color(red: 0.95, green: 0.58, blue: 0.04)
+        case .bad: return Color(red: 0.95, green: 0.22, blue: 0.22)
+        case .idle: return .primary.opacity(0.65)
         }
     }
 
@@ -125,12 +134,21 @@ struct ControllerMetrics: Identifiable {
 
 private final class HIDReportContext {
     let id: String
+    let vendorID: Int
     let onPacket: (String, TimeInterval) -> Void
+    let onBattery: (String, Int, Bool) -> Void
     var buffer = [UInt8](repeating: 0, count: 256)
 
-    init(id: String, onPacket: @escaping (String, TimeInterval) -> Void) {
+    init(
+        id: String,
+        vendorID: Int,
+        onPacket: @escaping (String, TimeInterval) -> Void,
+        onBattery: @escaping (String, Int, Bool) -> Void
+    ) {
         self.id = id
+        self.vendorID = vendorID
         self.onPacket = onPacket
+        self.onBattery = onBattery
     }
 }
 
@@ -308,16 +326,26 @@ final class ControllerMonitor: ObservableObject {
         let name = (product?.isEmpty == false) ? product! : "Controller"
         let connType = detectConnectionType(transport: transport, product: name, manufacturer: manufacturer)
         let serial = (IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String) ?? ""
+        let vendorID = (IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int) ?? 0
         let location = (IOHIDDeviceGetProperty(device, kIOHIDLocationIDKey as CFString) as? Int) ?? Int(bitPattern: Unmanaged.passUnretained(device).toOpaque())
         let id = serial.isEmpty ? "\(name)-\(location)" : serial
 
         deviceIDs[device] = id
 
-        let ctx = HIDReportContext(id: id) { [weak self] devID, now in
-            Task { @MainActor in
-                self?.recordPacket(for: devID, at: now)
+        let ctx = HIDReportContext(
+            id: id,
+            vendorID: vendorID,
+            onPacket: { [weak self] devID, now in
+                Task { @MainActor in
+                    self?.recordPacket(for: devID, at: now)
+                }
+            },
+            onBattery: { [weak self] devID, percent, charging in
+                Task { @MainActor in
+                    self?.recordBattery(for: devID, percent: percent, charging: charging)
+                }
             }
-        }
+        )
         deviceContexts[device] = ctx
 
         let ctxPtr = Unmanaged.passUnretained(ctx).toOpaque()
@@ -327,9 +355,20 @@ final class ControllerMonitor: ObservableObject {
                 device,
                 base,
                 buf.count,
-                { context, _, _, _, _, _, _ in
+                { context, _, _, _, reportID, report, reportLength in
                     guard let context else { return }
                     let reportCtx = Unmanaged<HIDReportContext>.fromOpaque(context).takeUnretainedValue()
+
+                    // Xbox Bluetooth battery input report (Report ID 0x04)
+                    if reportCtx.vendorID == 0x045E && reportID == 0x04 && reportLength >= 2 {
+                        let statusByte = report[1]
+                        let levelBits = Int(statusByte & 0x03)
+                        let levels = [5, 33, 66, 100]
+                        let charging = (statusByte & 0x10) != 0
+                        reportCtx.onBattery(reportCtx.id, levels[levelBits], charging)
+                        return
+                    }
+
                     let now = Date.timeIntervalSinceReferenceDate
                     reportCtx.onPacket(reportCtx.id, now)
                 },
@@ -337,8 +376,47 @@ final class ControllerMonitor: ObservableObject {
             )
         }
 
+        // Also listen for standard HID BatteryStrength element (UsagePage 0x06, Usage 0x20)
+        IOHIDDeviceRegisterInputValueCallback(device, { context, _, _, value in
+            guard let context else { return }
+            let element = IOHIDValueGetElement(value)
+            if IOHIDElementGetUsagePage(element) == 0x06 && IOHIDElementGetUsage(element) == 0x20 {
+                let raw = IOHIDValueGetIntegerValue(value)
+                let minV = IOHIDElementGetLogicalMin(element)
+                let maxV = IOHIDElementGetLogicalMax(element)
+                let reportCtx = Unmanaged<HIDReportContext>.fromOpaque(context).takeUnretainedValue()
+                if maxV > minV {
+                    let pct: Int
+                    if reportCtx.vendorID == 0x045E && raw >= 0 {
+                        let levels = [5, 33, 66, 100]
+                        pct = levels[Int(raw & 0x03)]
+                        let charging = (raw & 0x10) != 0
+                        reportCtx.onBattery(reportCtx.id, pct, charging)
+                    } else {
+                        pct = Int(round(Double(raw - minV) * 100.0 / Double(maxV - minV)))
+                        if pct >= 0 && pct <= 100 {
+                            reportCtx.onBattery(reportCtx.id, pct, false)
+                        }
+                    }
+                }
+            }
+        }, ctxPtr)
+
+        var initialBattery: Int? = nil
+        if let pct = IOHIDDeviceGetProperty(device, "BatteryPercent" as CFString) as? Int, pct >= 0 && pct <= 100 {
+            initialBattery = pct
+        }
+
         if !controllers.contains(where: { $0.id == id }) {
-            controllers.append(ControllerMetrics(id: id, name: name, connectionType: connType))
+            controllers.append(
+                ControllerMetrics(
+                    id: id,
+                    name: name,
+                    connectionType: connType,
+                    batteryPercent: initialBattery,
+                    signalQuality: connType == .bluetooth ? .connected : .unknown
+                )
+            )
         }
         if selectedControllerID == nil {
             selectedControllerID = id
@@ -354,6 +432,14 @@ final class ControllerMonitor: ObservableObject {
         controllers.removeAll { $0.id == id }
         if selectedControllerID == id {
             selectedControllerID = controllers.first?.id
+        }
+    }
+
+    private func recordBattery(for id: String, percent: Int, charging: Bool) {
+        guard percent >= 0 && percent <= 100 else { return }
+        if let idx = controllers.firstIndex(where: { $0.id == id }) {
+            controllers[idx].batteryPercent = percent
+            controllers[idx].isCharging = charging
         }
     }
 
@@ -429,6 +515,7 @@ final class ControllerMonitor: ObservableObject {
             let name = controllers[idx].name.lowercased()
 
             if controllers[idx].connectionType == .bluetooth {
+                var resolved: SignalQuality = .unknown
                 if let bt = btDevices.first(where: { dev in
                     let btName = (dev.name ?? "").lowercased()
                     return !btName.isEmpty && (btName.contains(name) || name.contains(btName))
@@ -437,22 +524,42 @@ final class ControllerMonitor: ObservableObject {
                     return btName.contains("controller") || btName.contains("joy-con") || btName.contains("pro") || btName.contains("dualsense") || btName.contains("dualshock") || btName.contains("xbox")
                 }) {
                     let rssi = Int(bt.rawRSSI())
-                    controllers[idx].signalQuality = SignalQuality.from(rssi: rssi)
-                } else {
-                    controllers[idx].signalQuality = .unknown
+                    resolved = SignalQuality.from(rssi: rssi)
                 }
+
+                // Fallback when macOS does not expose raw Bluetooth RSSI for system HID devices:
+                // derive real link quality from live packet latency, jitter, and peaks.
+                if resolved == .unknown {
+                    if let avg = controllers[idx].averageMs, !controllers[idx].isIdle {
+                        resolved = SignalQuality.fromLinkMetrics(
+                            avgMs: avg,
+                            jitterMs: controllers[idx].jitterMs ?? 0,
+                            peakMs: controllers[idx].peakMs ?? avg
+                        )
+                    } else {
+                        resolved = .connected
+                    }
+                }
+                controllers[idx].signalQuality = resolved
             } else {
                 controllers[idx].signalQuality = .unknown
+            }
+
+            // Refresh HID BatteryPercent property if available
+            if let hidDev = deviceIDs.first(where: { $0.value == controllers[idx].id })?.key,
+               let pct = IOHIDDeviceGetProperty(hidDev, "BatteryPercent" as CFString) as? Int,
+               pct >= 0 && pct <= 100 {
+                controllers[idx].batteryPercent = pct
             }
 
             if let gc = gcControllers.first(where: { ctrl in
                 let vendor = (ctrl.vendorName ?? "").lowercased()
                 return !vendor.isEmpty && (vendor.contains(name) || name.contains(vendor))
             }) ?? (controllers.count == 1 ? gcControllers.first : nil) {
-                if let battery = gc.battery {
+                if let battery = gc.battery, battery.batteryState != .unknown {
                     let level = Int(round(battery.batteryLevel * 100))
-                    if level >= 0 && level <= 100 {
-                        controllers[idx].batteryPercent = level
+                    if level > 0 || battery.batteryState == .charging || battery.batteryState == .full {
+                        controllers[idx].batteryPercent = min(max(level, 0), 100)
                     }
                     controllers[idx].isCharging = (battery.batteryState == .charging)
                 }
@@ -475,14 +582,34 @@ struct StabilityGraphView: View {
             let count = max(values.count - 1, 1)
 
             ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color(nsColor: .controlBackgroundColor))
+                Path { path in
+                    for (i, val) in values.enumerated() {
+                        let x = width * CGFloat(i) / CGFloat(count)
+                        let normalized = min(max(val / maxVal, 0), 1)
+                        let y = height - (height * 0.82 * CGFloat(normalized)) - 3
+                        if i == 0 {
+                            path.move(to: CGPoint(x: x, y: height))
+                            path.addLine(to: CGPoint(x: x, y: y))
+                        } else {
+                            path.addLine(to: CGPoint(x: x, y: y))
+                        }
+                    }
+                    path.addLine(to: CGPoint(x: width, y: height))
+                    path.closeSubpath()
+                }
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.24), tint.opacity(0.0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
 
                 Path { path in
                     for (i, val) in values.enumerated() {
                         let x = width * CGFloat(i) / CGFloat(count)
                         let normalized = min(max(val / maxVal, 0), 1)
-                        let y = height - (height * 0.85 * CGFloat(normalized)) - 3
+                        let y = height - (height * 0.82 * CGFloat(normalized)) - 3
                         if i == 0 {
                             path.move(to: CGPoint(x: x, y: y))
                         } else {
@@ -490,15 +617,17 @@ struct StabilityGraphView: View {
                         }
                     }
                 }
-                .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
 
                 Text("Last 30s")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
-                    .padding(4)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.55))
+                    .padding(.top, 2)
+                    .padding(.trailing, 2)
             }
         }
         .frame(height: 54)
+        .background(Color.clear)
     }
 }
 
@@ -512,33 +641,40 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "gamecontroller")
-                    .foregroundStyle(monitor.primaryController?.health.color ?? .secondary)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(monitor.primaryController?.health.color ?? .primary.opacity(0.75))
                 Text("PadPing")
-                    .font(.headline)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
                 Spacer()
                 if let primary = monitor.primaryController {
                     Text(primary.health.label)
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(primary.health.color.opacity(0.18))
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(primary.health.color.opacity(0.22))
+                        .overlay(
+                            Capsule().stroke(primary.health.color.opacity(0.55), lineWidth: 1)
+                        )
                         .foregroundStyle(primary.health.color)
                         .clipShape(Capsule())
                 }
             }
 
             Divider()
+                .opacity(0.5)
 
             if monitor.controllers.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary.opacity(0.65))
                     Text("No controller connected")
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                     Text("Connect a controller via Bluetooth, wireless adapter, or cable to monitor response time.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary.opacity(0.72))
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
@@ -546,28 +682,28 @@ struct PopoverView: View {
             } else {
                 if let primary = monitor.primaryController {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             if let avg = primary.averageMs, !primary.isIdle {
                                 Text(String(format: "%.0f ms", avg))
-                                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                                    .font(.system(size: 30, weight: .bold, design: .rounded))
                                     .foregroundStyle(primary.health.color)
                                 if let hz = primary.packetsPerSecond {
                                     Text("\(hz) Hz")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary.opacity(0.75))
                                 }
                             } else {
                                 Text("Idle")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary.opacity(0.7))
                             }
                             Spacer()
                         }
 
                         if primary.isIdle {
                             Text("Move a stick or press a button to measure.")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.primary.opacity(0.6))
                         }
 
                         StabilityGraphView(values: primary.history, tint: primary.health.color)
@@ -578,15 +714,15 @@ struct PopoverView: View {
                                     "Signal: \(primary.signalQuality.rawValue)",
                                     systemImage: primary.connectionType.icon
                                 )
-                                .font(.caption)
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(primary.signalQuality.color)
                             } else {
                                 Label(
                                     primary.connectionType.rawValue,
                                     systemImage: primary.connectionType.icon
                                 )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary.opacity(0.82))
                             }
 
                             Spacer()
@@ -596,70 +732,90 @@ struct PopoverView: View {
                                     primary.isCharging ? "\(bat)% (charging)" : "\(bat)%",
                                     systemImage: batteryIcon(for: bat, charging: primary.isCharging)
                                 )
-                                .font(.caption)
-                                .foregroundStyle(primary.isLowBattery ? .red : .secondary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(primary.isLowBattery ? Color(red: 0.95, green: 0.22, blue: 0.22) : .primary.opacity(0.82))
                             }
                         }
 
                         if primary.isLowBattery {
                             HStack(spacing: 6) {
                                 Image(systemName: "battery.25percent")
-                                    .foregroundStyle(.red)
+                                    .foregroundStyle(Color(red: 0.95, green: 0.22, blue: 0.22))
                                 Text("Low battery — plug in your controller.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.red)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color(red: 0.95, green: 0.22, blue: 0.22))
                             }
-                            .padding(6)
+                            .padding(7)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .background(Color(red: 0.95, green: 0.22, blue: 0.22).opacity(0.16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(Color(red: 0.95, green: 0.22, blue: 0.22).opacity(0.45), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
                         }
                     }
                 }
 
                 if monitor.controllers.count > 1 {
                     Divider()
-                    Text("Connected controllers")
+                        .opacity(0.5)
+                    Text("Connected controllers (\(monitor.controllers.count))")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    ForEach(monitor.controllers) { ctrl in
-                        Button {
-                            monitor.selectedControllerID = ctrl.id
-                        } label: {
-                            HStack {
-                                Circle()
-                                    .fill(ctrl.health.color)
-                                    .frame(width: 8, height: 8)
-                                Text(ctrl.name)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Image(systemName: ctrl.connectionType.icon)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                Spacer()
-                                if let ms = ctrl.averageMs, !ctrl.isIdle {
-                                    Text(String(format: "%.0f ms", ms))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text("—")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                if ctrl.id == monitor.primaryController?.id {
-                                    Image(systemName: "checkmark")
+                        .foregroundStyle(.primary.opacity(0.75))
+                    VStack(spacing: 5) {
+                        ForEach(monitor.controllers) { ctrl in
+                            let isSelected = ctrl.id == monitor.primaryController?.id
+                            Button {
+                                monitor.selectedControllerID = ctrl.id
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(ctrl.health.color)
+                                        .frame(width: 8, height: 8)
+                                    Text(ctrl.name)
+                                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Image(systemName: ctrl.connectionType.icon)
                                         .font(.caption2)
-                                        .foregroundStyle(.tint)
+                                        .foregroundStyle(.primary.opacity(0.6))
+                                    Spacer()
+                                    if let bat = ctrl.batteryPercent {
+                                        Text("\(bat)%")
+                                            .font(.caption2.monospacedDigit().weight(.medium))
+                                            .foregroundStyle(ctrl.isLowBattery ? Color(red: 0.95, green: 0.22, blue: 0.22) : .primary.opacity(0.65))
+                                    }
+                                    if let ms = ctrl.averageMs, !ctrl.isIdle {
+                                        Text(String(format: "%.0f ms", ms))
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(ctrl.health.color)
+                                    } else {
+                                        Text("—")
+                                            .font(.caption)
+                                            .foregroundStyle(.primary.opacity(0.5))
+                                    }
                                 }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .fill(isSelected ? Color.primary.opacity(0.12) : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(isSelected ? Color.primary.opacity(0.22) : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
 
             Divider()
+                .opacity(0.5)
 
             HStack {
                 Toggle("Launch at login", isOn: Binding(
@@ -667,7 +823,8 @@ struct PopoverView: View {
                     set: { monitor.toggleLaunchAtLogin($0) }
                 ))
                 .toggleStyle(.checkbox)
-                .font(.caption)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.85))
 
                 Spacer()
 
@@ -675,12 +832,12 @@ struct PopoverView: View {
                     onQuit()
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary.opacity(0.75))
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 296)
     }
 
     private func batteryIcon(for percent: Int, charging: Bool) -> String {

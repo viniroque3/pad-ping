@@ -2,12 +2,51 @@ import SwiftUI
 import AppKit
 import IOKit
 import IOKit.hid
-import IOBluetooth
 import GameController
 import ServiceManagement
 import Combine
 
 // MARK: - Models
+
+enum AppTheme: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case light = "light"
+    case dark = "dark"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Auto"
+        case .light: return "White"
+        case .dark: return "Black"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .auto: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .auto: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    var backgroundColor: Color {
+        switch self {
+        case .auto: return .clear
+        case .light: return .white
+        case .dark: return Color(red: 0.07, green: 0.07, blue: 0.08)
+        }
+    }
+}
 
 enum ConnectionType: String {
     case bluetooth = "Bluetooth"
@@ -157,6 +196,11 @@ final class ControllerMonitor: ObservableObject {
     @Published var controllers: [ControllerMetrics] = []
     @Published var selectedControllerID: String?
     @Published var launchAtLogin: Bool = false
+    @Published var theme: AppTheme = .auto {
+        didSet {
+            UserDefaults.standard.set(theme.rawValue, forKey: "padping.theme")
+        }
+    }
 
     private var hidManager: IOHIDManager?
     private var deviceContexts: [IOHIDDevice: HIDReportContext] = [:]
@@ -175,6 +219,10 @@ final class ControllerMonitor: ObservableObject {
 
     init() {
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        if let saved = UserDefaults.standard.string(forKey: "padping.theme"),
+           let parsed = AppTheme(rawValue: saved) {
+            theme = parsed
+        }
         GCController.shouldMonitorBackgroundEvents = true
         setupHIDManager()
         setupGameControllerObservers()
@@ -506,41 +554,21 @@ final class ControllerMonitor: ObservableObject {
     }
 
     private func updateBluetoothAndBattery() {
-        let btDevices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? [])
-            .filter { $0.isConnected() }
-
         let gcControllers = GCController.controllers()
 
         for idx in controllers.indices {
             let name = controllers[idx].name.lowercased()
 
             if controllers[idx].connectionType == .bluetooth {
-                var resolved: SignalQuality = .unknown
-                if let bt = btDevices.first(where: { dev in
-                    let btName = (dev.name ?? "").lowercased()
-                    return !btName.isEmpty && (btName.contains(name) || name.contains(btName))
-                }) ?? btDevices.first(where: { dev in
-                    let btName = (dev.name ?? "").lowercased()
-                    return btName.contains("controller") || btName.contains("joy-con") || btName.contains("pro") || btName.contains("dualsense") || btName.contains("dualshock") || btName.contains("xbox")
-                }) {
-                    let rssi = Int(bt.rawRSSI())
-                    resolved = SignalQuality.from(rssi: rssi)
+                if let avg = controllers[idx].averageMs, !controllers[idx].isIdle {
+                    controllers[idx].signalQuality = SignalQuality.fromLinkMetrics(
+                        avgMs: avg,
+                        jitterMs: controllers[idx].jitterMs ?? 0,
+                        peakMs: controllers[idx].peakMs ?? avg
+                    )
+                } else {
+                    controllers[idx].signalQuality = .connected
                 }
-
-                // Fallback when macOS does not expose raw Bluetooth RSSI for system HID devices:
-                // derive real link quality from live packet latency, jitter, and peaks.
-                if resolved == .unknown {
-                    if let avg = controllers[idx].averageMs, !controllers[idx].isIdle {
-                        resolved = SignalQuality.fromLinkMetrics(
-                            avgMs: avg,
-                            jitterMs: controllers[idx].jitterMs ?? 0,
-                            peakMs: controllers[idx].peakMs ?? avg
-                        )
-                    } else {
-                        resolved = .connected
-                    }
-                }
-                controllers[idx].signalQuality = resolved
             } else {
                 controllers[idx].signalQuality = .unknown
             }
@@ -636,10 +664,11 @@ struct StabilityGraphView: View {
 struct PopoverView: View {
     @ObservedObject var monitor: ControllerMonitor
     let onQuit: () -> Void
+    @State private var showSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Image(systemName: "gamecontroller")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(monitor.primaryController?.health.color ?? .primary.opacity(0.75))
@@ -659,6 +688,65 @@ struct PopoverView: View {
                         .foregroundStyle(primary.health.color)
                         .clipShape(Capsule())
                 }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showSettings.toggle()
+                    }
+                } label: {
+                    Image(systemName: showSettings ? "gearshape.fill" : "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(showSettings ? Color.primary : Color.primary.opacity(0.7))
+                        .frame(width: 24, height: 24)
+                        .background(showSettings ? Color.primary.opacity(0.12) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Settings")
+            }
+
+            if showSettings {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Appearance")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary.opacity(0.75))
+                        Spacer()
+                        HStack(spacing: 4) {
+                            ForEach(AppTheme.allCases) { option in
+                                let active = monitor.theme == option
+                                Button {
+                                    monitor.theme = option
+                                } label: {
+                                    Text(option.label)
+                                        .font(.caption2.weight(active ? .semibold : .medium))
+                                        .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.55))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(active ? Color.primary.opacity(0.14) : Color.clear)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Text("Launch at login")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary.opacity(0.75))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { monitor.launchAtLogin },
+                            set: { monitor.toggleLaunchAtLogin($0) }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                    }
+                }
+                .padding(.vertical, 2)
+                Divider()
+                    .opacity(0.4)
             }
 
             Divider()
@@ -818,13 +906,9 @@ struct PopoverView: View {
                 .opacity(0.5)
 
             HStack {
-                Toggle("Launch at login", isOn: Binding(
-                    get: { monitor.launchAtLogin },
-                    set: { monitor.toggleLaunchAtLogin($0) }
-                ))
-                .toggleStyle(.checkbox)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.85))
+                Text(monitor.theme == .auto ? "Liquid Glass" : "\(monitor.theme.label) theme")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.5))
 
                 Spacer()
 
@@ -838,6 +922,8 @@ struct PopoverView: View {
         }
         .padding(14)
         .frame(width: 296)
+        .background(monitor.theme.backgroundColor)
+        .preferredColorScheme(monitor.theme.colorScheme)
     }
 
     private func batteryIcon(for percent: Int, charging: Bool) -> String {
@@ -878,10 +964,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         cancellable = monitor.objectWillChange.sink { [weak self] _ in
             Task { @MainActor in
+                self?.popover.appearance = self?.monitor.theme.nsAppearance
                 self?.updateStatusButton()
             }
         }
+        popover.appearance = monitor.theme.nsAppearance
         updateStatusButton()
+    }
+
+    private func makeStatusBarIcon(connection: ConnectionType, color: NSColor) -> NSImage? {
+        let padConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            .applying(.init(paletteColors: [color]))
+        let connConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+            .applying(.init(paletteColors: [color.withAlphaComponent(0.85)]))
+
+        guard let padImg = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: "Controller")?
+                .withSymbolConfiguration(padConfig),
+              let connImg = NSImage(systemSymbolName: connection.icon, accessibilityDescription: connection.rawValue)?
+                .withSymbolConfiguration(connConfig) else {
+            return nil
+        }
+
+        let gap: CGFloat = 2.5
+        let totalWidth = padImg.size.width + gap + connImg.size.width
+        let totalHeight = max(padImg.size.height, connImg.size.height)
+
+        let combined = NSImage(size: NSSize(width: totalWidth, height: totalHeight), flipped: false) { _ in
+            let padY = (totalHeight - padImg.size.height) / 2.0
+            let connY = (totalHeight - connImg.size.height) / 2.0
+            padImg.draw(in: NSRect(x: 0, y: padY, width: padImg.size.width, height: padImg.size.height))
+            connImg.draw(in: NSRect(x: padImg.size.width + gap, y: connY, width: connImg.size.width, height: connImg.size.height))
+            return true
+        }
+        combined.isTemplate = false
+        return combined
     }
 
     private func updateStatusButton() {
@@ -895,12 +1011,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-            .applying(.init(paletteColors: [primary.health.nsColor]))
-        let img = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: "Controller")?
-            .withSymbolConfiguration(symbolConfig)
-        img?.isTemplate = false
-        button.image = img
+        button.image = makeStatusBarIcon(connection: primary.connectionType, color: primary.health.nsColor)
 
         let text: String
         if let avg = primary.averageMs, !primary.isIdle {

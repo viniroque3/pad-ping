@@ -1,0 +1,89 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach binaries to'
+        required: true
+        default: 'v1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macOS DMG
+        run: |
+          chmod +x macos/build.sh
+          ./macos/build.sh
+          mkdir -p dmg_stage
+          cp -R macos/PadPing.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "PadPing" -srcfolder dmg_stage -ov -format UDZO PadPing-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: PadPing-macOS.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Windows EXE
+        shell: pwsh
+        run: |
+          cd windows
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconsole --onefile --name PadPing-Windows --icon ..\assets\icon.ico padping_win.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: windows/dist/PadPing-Windows.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install system deps and build Linux binary
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-dev libgirepository1.0-dev libcairo2-dev
+          cd linux
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --onefile --name PadPing-Linux padping_linux.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-bin
+          path: linux/dist/PadPing-Linux
+
+  publish:
+    needs: [build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" dist/* --title "PadPing $TAG" --notes "Binaries for macOS (.dmg), Windows (.exe), and Linux." --repo "${{ github.repository }}"
+          fi

@@ -40,9 +40,9 @@ Open **PadPing** from Applications or Spotlight.
 
 ### Windows (10/11)
 
-Requires Python 3.10+.
+Download `PadPing-Windows.exe` from [Releases](https://github.com/viniroque3/pad-ping/releases/latest) and run it directly.
 
-Run directly:
+Or run/build from source (requires Python 3.10+):
 
 ```powershell
 git clone https://github.com/viniroque3/pad-ping.git
@@ -61,7 +61,9 @@ The executable will be generated at `windows\dist\PadPing.exe`.
 
 ### Linux
 
-Requires Python 3.10+ and access to `/dev/input` (`sudo usermod -aG input $USER`, then log out and back in).
+Download `PadPing-Linux` from [Releases](https://github.com/viniroque3/pad-ping/releases/latest), make it executable (`chmod +x PadPing-Linux`), and run it. Make sure your user is in the `input` group (`sudo usermod -aG input $USER`, then log out and back in).
+
+Or install from source (requires Python 3.10+):
 
 ```bash
 git clone https://github.com/viniroque3/pad-ping.git

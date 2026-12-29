@@ -18,7 +18,7 @@ fi
 
 echo "Building $APP_NAME for macOS..."
 swiftc -O -parse-as-library \
-  -framework SwiftUI -framework AppKit -framework IOKit -framework IOBluetooth \
+  -framework SwiftUI -framework AppKit -framework IOKit \
   -framework GameController -framework ServiceManagement -framework Combine \
   "$DIR/PadPingApp.swift" -o "$MACOS/$APP_NAME"
 

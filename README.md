@@ -21,7 +21,9 @@
 
 ### macOS (13+)
 
-Requires Xcode Command Line Tools (`xcode-select --install`).
+Download the latest `.dmg` from [Releases](https://github.com/viniroque3/pad-ping/releases/latest), open it, and drag **PadPing** to **Applications**.
+
+Or build from source (requires Xcode Command Line Tools: `xcode-select --install`):
 
 ```bash
 git clone https://github.com/viniroque3/pad-ping.git
